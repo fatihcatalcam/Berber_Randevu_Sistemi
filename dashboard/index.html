@@ -502,6 +502,11 @@
     <div id="mGovde"></div>
   </div>
 
+  <!-- Liste parça parça çizilir (bkz. LISTE_ADIM) -->
+  <div id="dahaFazlaKutu" style="display:none;text-align:center;margin:12px 0;">
+    <button class="durum-btn" id="dahaFazlaBtn" type="button"></button>
+  </div>
+
   <footer id="footer">Yükleniyor...</footer>
 </div>
 </div>
@@ -768,6 +773,9 @@ let seciliTarih = todayStr();
 let takvimAy = new Date();
 let filtreDurum = "hepsi", filtreBerber = "hepsi", arama = "";
 let siralama = { kol: "olusturulma", yon: "desc" }; // varsayılan: en son alınan randevu en üstte
+const LISTE_ADIM = 50;   // alt listede bir seferde çizilen randevu
+let listeLimit = LISTE_ADIM;
+const MOBIL = window.matchMedia("(max-width: 640px)"); // CSS'teki kart/tablo geçişiyle aynı
 let oncekiDurumlar = {}, flashIdler = new Set();
 let modalRandevuId = null;
 let ctxBerberId = null, ctxSaat = null, ctxTarih = null;
@@ -1269,6 +1277,10 @@ function bildirimCal(tip = "yeni") {
   } catch (_) {}
 }
 
+// Bildirim (ses + tarayıcı bildirimi) yalnızca girişi yapan ustanın kendi randevusu
+// için; yönetici hepsini duyar. Eskiden usta, başka ustanın iptalinde de ses duyuyordu.
+function benimRandevumMu(r) { return !auth || auth.role === "admin" || r.berberId === auth.berberId; }
+
 function tespitFlash(yeni) {
   flashIdler = new Set();
   let yeniGeldi = false, iptalGeldi = false;
@@ -1277,11 +1289,11 @@ function tespitFlash(yeni) {
       if (oncekiDurumlar[r.id] !== r.durum) {
         flashIdler.add(r.id);
         // Müşteri iptali → iptal bildirimi
-        if (r.durum === "iptal" && r.iptalEden === "musteri") iptalGeldi = true;
+        if (r.durum === "iptal" && r.iptalEden === "musteri" && benimRandevumMu(r)) iptalGeldi = true;
       }
     } else if (!ilkYukleme && r.durum === "bekliyor") {
       // Daha önce görülmemiş bekliyor randevu → bildirim
-      yeniGeldi = true;
+      if (benimRandevumMu(r)) yeniGeldi = true;
       flashIdler.add(r.id);
     }
     oncekiDurumlar[r.id] = r.durum;
@@ -2310,15 +2322,27 @@ function render() {
     return 0;
   });
 
+  // Sadece ilk LISTE_ADIM kadarı ve sadece görünen düzen (telefonda kartlar, geniş
+  // ekranda tablo) çizilir. Eskiden aylarca birikmiş bütün randevular iki kez çiziliyordu
+  // (binlerce kart + gizli tablo): telefonda her yenilemede donma ve kaydırmada kasma.
+  const gosterilen = liste.slice(0, listeLimit);
   const isAdmin = auth && auth.role === "admin";
-  renderDesktop(liste, isAdmin);
-  renderMobil(liste, isAdmin);
+  if (MOBIL.matches) { renderMobil(gosterilen, isAdmin); document.getElementById("govde").innerHTML = ""; }
+  else { renderDesktop(gosterilen, isAdmin); document.getElementById("mGovde").innerHTML = ""; }
+
+  const kalan = liste.length - gosterilen.length;
+  document.getElementById("dahaFazlaKutu").style.display = kalan > 0 ? "block" : "none";
+  document.getElementById("dahaFazlaBtn").textContent = `Daha fazla göster (${kalan} randevu daha)`;
 
   const ts = new Date().toLocaleTimeString("tr-TR", { hour:"2-digit", minute:"2-digit" });
   const kim = auth ? (auth.role === "admin" ? "admin" : auth.ad) : "?";
   document.getElementById("footer").textContent =
-    `${liste.length} görünür / ${gorRunumRandevular().length} kişiye ait / ${randevular.length} sunucu • ${kim} • ${ts}`;
+    `${gosterilen.length}/${liste.length} görünür / ${gorRunumRandevular().length} kişiye ait / ${randevular.length} sunucu • ${kim} • ${ts}`;
 }
+
+// Arama, filtre ya da sıralama değişince liste yeniden ilk 50'den başlar
+function listeyiBastanCiz() { listeLimit = LISTE_ADIM; render(); }
+MOBIL.addEventListener("change", () => render());
 
 // Dükkân sahibinin (resul) randevularında fiyat çizelgede ve listede yazmaz (admin
 // görünümünde de kendi girişinde de); ücret detay penceresinden düzenlenebilir.
@@ -2427,16 +2451,19 @@ document.getElementById("bugunBtn").addEventListener("click", () => {
 });
 document.getElementById("tasiTarih")?.addEventListener("change", tasiSaatDoldur);
 document.getElementById("arama").addEventListener("input", (e) => {
-  arama = e.target.value; render();
+  arama = e.target.value; listeyiBastanCiz();
 });
 document.getElementById("berberFiltre").addEventListener("change", (e) => {
-  filtreBerber = e.target.value; render();
+  filtreBerber = e.target.value; listeyiBastanCiz();
+});
+document.getElementById("dahaFazlaBtn").addEventListener("click", () => {
+  listeLimit += LISTE_ADIM; render();
 });
 document.querySelectorAll(".durum-btn[data-durum]").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".durum-btn[data-durum]").forEach((b) => b.classList.remove("aktif"));
     btn.classList.add("aktif");
-    filtreDurum = btn.dataset.durum; render();
+    filtreDurum = btn.dataset.durum; listeyiBastanCiz();
   });
 });
 document.querySelectorAll("thead th[data-kol]").forEach((th) => {
@@ -2446,7 +2473,7 @@ document.querySelectorAll("thead th[data-kol]").forEach((th) => {
     else { siralama.kol = kol; siralama.yon = "asc"; }
     document.querySelectorAll("thead th .ok").forEach((o) => (o.textContent = ""));
     th.querySelector(".ok").textContent = siralama.yon === "asc" ? "▲" : "▼";
-    render();
+    listeyiBastanCiz();
   });
 });
 document.getElementById("pinInput").addEventListener("keydown", (e) => {
